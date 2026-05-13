@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+venv/
+ENV/
+*.db
+*.pkl
+attendance_exports/
+unknown/
+images/students/*
+!images/students/.gitkeep
