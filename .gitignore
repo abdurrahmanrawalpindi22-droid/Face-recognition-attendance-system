@@ -6,9 +6,5 @@ __pycache__/
 env/
 venv/
 ENV/
-*.db
-*.pkl
 attendance_exports/
 unknown/
-images/students/*
-!images/students/.gitkeep
