@@ -43,6 +43,8 @@ from attendance_page import AttendancePage
 from dashboard_page import DashboardPage
 
 
+import utils.transport
+import utils.session
 class MainApp(tk.Tk):
     """
     This is the MAIN WINDOW of our application.

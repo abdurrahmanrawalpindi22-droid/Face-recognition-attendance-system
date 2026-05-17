@@ -293,9 +293,7 @@ To reset the entire system (delete all data):
 - Easy to use GUI with tkinter
 
 ## 👨‍💻 Author
-
-Created for BSCS Semester Project
-Face Recognition Attendance System
+Muhammad Abdurrahman
 
 ## 📄 License
 
