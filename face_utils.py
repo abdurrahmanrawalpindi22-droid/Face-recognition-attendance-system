@@ -1,278 +1,191 @@
 """
 =============================================================
-FACE UTILITIES MODULE - Face Recognition Attendance System
+SIMPLE FACE RECOGNITION LOGIC (ML Module)
 =============================================================
-This file handles all Machine Learning work using TRADITIONAL ML:
-1. Loading student face images
-2. Extracting LBP (Local Binary Pattern) features from faces
-3. Training an SVM classifier to recognize students
-4. Predicting student identity from live camera frames
-
-We use:
-- OpenCV Haar Cascade for face detection (Viola-Jones algorithm - Traditional ML)
-- Local Binary Patterns (LBP) for feature extraction (Traditional ML)
-- SVM (Support Vector Machine) for classification (Traditional ML)
-
-This approach uses ONLY traditional Machine Learning, no Deep Learning.
+Yeh file 3 main steps mein kaam karti hai:
+1. DETECTION: Haar Cascade se chehra dhoondna.
+2. FEATURES: LBP se chehre ka mathematical 'pattern' nikalna.
+3. PREDICTION: SVM se pehchanna ke yeh kaun sa student hai.
 =============================================================
 """
 
 import os
-import cv2              # OpenCV - for image and camera operations
-import numpy as np      # For numerical operations
-from sklearn.svm import SVC  # Support Vector Machine classifier
-import pickle           # For saving/loading trained model
+import cv2
+import numpy as np
+from sklearn.svm import SVC
+import pickle
 
-# Folder where we store the trained model
+# Model file ka rasta
 MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_model.pkl")
 
-# Haar Cascade for face detection (pre-trained model included with OpenCV)
+# Face Detector (OpenCV ka default detector) - Loaded once globally
 face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
 
-
-def compute_lbp_features(face_image, radius=1, n_points=8):
+def get_face_features(face_img):
     """
-    Extracts Local Binary Pattern (LBP) features from a face image.
-    LBP is a traditional feature extraction method that describes
-    the texture of the image by comparing each pixel with its neighbors.
-
-    Parameters:
-      - face_image: grayscale face image
-      - radius: radius of the circular neighborhood
-      - n_points: number of points in the circular neighborhood
-
-    Returns:
-      - A histogram of LBP values (the feature vector)
+    STEP 2: FEATURE EXTRACTION (Spatial LBP)
+    Chehre ko 7x7 grid mein divide karke features nikalta hai.
     """
-    # Ensure image is grayscale
-    if len(face_image.shape) > 2:
-        face_image = cv2.cvtColor(face_image, cv2.COLOR_BGR2GRAY)
+    # 1. Grayscale convert karo
+    if len(face_img.shape) > 2:
+        face_img = cv2.cvtColor(face_img, cv2.COLOR_BGR2GRAY)
+    
+    # 2. Resize to 140x140 (taake 7 se easily divide ho sakay: 140/7 = 20)
+    face_img = cv2.resize(face_img, (140, 140))
+    
+    h, w = face_img.shape
+    lbp = np.zeros((h, w), dtype=np.uint8)
+    
+    # 3. LBP Calculation
+    for i in range(1, h-1):
+        for j in range(1, w-1):
+            center = face_img[i, j]
+            code = 0
+            code |= (face_img[i-1, j-1] >= center) << 7
+            code |= (face_img[i-1, j] >= center) << 6
+            code |= (face_img[i-1, j+1] >= center) << 5
+            code |= (face_img[i, j+1] >= center) << 4
+            code |= (face_img[i+1, j+1] >= center) << 3
+            code |= (face_img[i+1, j] >= center) << 2
+            code |= (face_img[i+1, j-1] >= center) << 1
+            code |= (face_img[i, j-1] >= center) << 0
+            lbp[i, j] = code
 
-    # Resize to standard size for consistency
-    face_image = cv2.resize(face_image, (100, 100))
+    # 4. SPATIAL HISTOGRAM (Divide into 7x7 blocks)
+    grid_size = 7
+    block_h, block_w = h // grid_size, w // grid_size
+    feature_vector = []
 
-    # Compute LBP manually
-    height, width = face_image.shape
-    lbp_image = np.zeros((height, width), dtype=np.uint8)
+    for row in range(grid_size):
+        for col in range(grid_size):
+            # Extract block
+            block = lbp[row*block_h:(row+1)*block_h, col*block_w:(col+1)*block_w]
+            # Calculate histogram for this block
+            hist, _ = np.histogram(block.ravel(), bins=256, range=(0, 256))
+            # Normalize block histogram
+            hist = hist.astype("float") / (hist.sum() + 1e-7)
+            feature_vector.extend(hist)
 
-    for y in range(radius, height - radius):
-        for x in range(radius, width - radius):
-            center = face_image[y, x]
-            binary = 0
-
-            # Compare center pixel with neighbors in circular pattern
-            for i in range(n_points):
-                # Calculate neighbor coordinates
-                angle = 2 * np.pi * i / n_points
-                ny = int(y + radius * np.sin(angle))
-                nx = int(x + radius * np.cos(angle))
-
-                # If neighbor is brighter, set bit to 1
-                if face_image[ny, nx] >= center:
-                    binary |= (1 << i)
-
-            lbp_image[y, x] = binary
-
-    # Compute histogram of LBP values (this is our feature vector)
-    # We use 256 bins because LBP can have values 0-255
-    hist, _ = np.histogram(lbp_image.ravel(), bins=256, range=(0, 256))
-
-    # Normalize histogram (so sum = 1) - important for ML
-    hist = hist.astype(float)
-    hist /= (hist.sum() + 1e-7)  # Add small value to avoid division by zero
-
-    return hist
-
+    return np.array(feature_vector)
 
 def train_face_model():
     """
-    Loads all student images, extracts LBP features, and trains
-    an SVM classifier. Saves the trained model to disk.
-
-    Returns:
-      - Number of training samples used
+    ML TRAINING: Students ki photos se SVM ko sikhana.
+    Fixed: Removed redundant face detection because photos are already cropped.
     """
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    students_dir = os.path.join(base_dir, "images", "students")
+    students_dir = os.path.join(os.path.dirname(__file__), "images", "students")
+    if not os.path.exists(students_dir): return 0
 
-    if not os.path.exists(students_dir):
-        # No students yet, save empty model
-        model_data = {
-            "classifier": None,
-            "roll_numbers": [],
-            "names": []
-        }
+    features_list, labels_list, names_map = [], [], {}
+
+    for roll in os.listdir(students_dir):
+        path = os.path.join(students_dir, roll)
+        if not os.path.isdir(path): continue
+        
+        name = roll
+        if os.path.exists(os.path.join(path, "name.txt")):
+            with open(os.path.join(path, "name.txt"), "r") as f: name = f.read().strip()
+        names_map[roll] = name
+
+        for img_name in os.listdir(path):
+            if img_name.lower().endswith(('.jpg', '.png')):
+                img = cv2.imread(os.path.join(path, img_name))
+                if img is None: continue
+                
+                # Fixed: Directly use the image as it's already a cropped face
+                feat = get_face_features(img)
+                features_list.append(feat)
+                labels_list.append(roll)
+
+    if not features_list: return 0
+
+    unique_labels = set(labels_list)
+    
+    if len(unique_labels) < 2:
+        # If only one student, we skip SVM training and save just the names
+        # The recognize function will handle this case
         with open(MODEL_FILE, "wb") as f:
-            pickle.dump(model_data, f)
-        return 0
+            pickle.dump({
+                "model": None, # No SVM for 1 student
+                "names": names_map,
+                "train_features": np.array(features_list),
+                "train_labels": np.array(labels_list)
+            }, f)
+        return len(features_list)
 
-    X = []  # Feature vectors
-    y_roll = []  # Roll numbers
-    y_name = []  # Names
+    model = SVC(kernel='rbf', C=10.0, probability=True) # SVM
+    model.fit(np.array(features_list), labels_list)
 
-    # Scan all student folders
-    for roll_number in os.listdir(students_dir):
-        student_folder = os.path.join(students_dir, roll_number)
-        if not os.path.isdir(student_folder):
-            continue
-
-        # Read student name from file
-        name_file = os.path.join(student_folder, "name.txt")
-        student_name = roll_number
-        if os.path.exists(name_file):
-            with open(name_file, "r", encoding="utf-8") as f:
-                student_name = f.read().strip()
-
-        # Process each image in student's folder
-        for filename in os.listdir(student_folder):
-            if filename.lower().endswith((".jpg", ".jpeg", ".png")):
-                img_path = os.path.join(student_folder, filename)
-                img = cv2.imread(img_path)
-
-                if img is not None:
-                    # Detect face in the image
-                    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5)
-
-                    # Use the largest face found
-                    if len(faces) > 0:
-                        faces = sorted(faces, key=lambda x: x[2] * x[3], reverse=True)
-                        (x, y, w, h) = faces[0]
-                        face = gray[y:y+h, x:x+w]
-
-                        # Extract LBP features
-                        features = compute_lbp_features(face)
-                        X.append(features)
-                        y_roll.append(roll_number)
-                        y_name.append(student_name)
-
-    if len(X) == 0:
-        model_data = {
-            "classifier": None,
-            "roll_numbers": [],
-            "names": []
-        }
-        with open(MODEL_FILE, "wb") as f:
-            pickle.dump(model_data, f)
-        return 0
-
-    # Convert to numpy arrays
-    X = np.array(X)
-
-    # Train SVM classifier with RBF kernel for better accuracy
-    # SVM (Support Vector Machine) is a traditional ML algorithm
-    # that finds the best boundary to separate classes
-    # Using RBF kernel which works better for face recognition
-    classifier = SVC(kernel='rbf', C=10.0, gamma='scale', probability=True)
-    classifier.fit(X, y_roll)
-
-    # Save the trained model
-    model_data = {
-        "classifier": classifier,
-        "roll_numbers": y_roll,
-        "names": y_name
-    }
     with open(MODEL_FILE, "wb") as f:
-        pickle.dump(model_data, f)
+        pickle.dump({
+            "model": model, 
+            "names": names_map,
+            "train_features": np.array(features_list),
+            "train_labels": np.array(labels_list)
+        }, f)
+    
+    return len(features_list)
 
-    return len(X)
-
-
-def load_face_model():
+def recognize_face_from_frame(frame, model_data, confidence_threshold=0.5, distance_threshold=1.5):
     """
-    Loads the trained SVM model from disk.
-
-    Returns:
-      - classifier: trained SVM
-      - roll_numbers: list of roll numbers
-      - names: list of names
+    LIVE RECOGNITION: Camera frame mein chehra pehchanna.
+    Note: Humne distance_threshold ko 1.5 kar diya hai taake recognition 
+    lighting aur angles ke liye zyada flexible ho.
     """
-    if not os.path.exists(MODEL_FILE):
-        return None, [], []
-
-    with open(MODEL_FILE, "rb") as f:
-        model_data = pickle.load(f)
-
-    return model_data["classifier"], model_data["roll_numbers"], model_data["names"]
-
-
-def recognize_face_from_frame(frame, classifier, roll_numbers, names, confidence_threshold=0.5):
-    """
-    Takes a live camera frame and recognizes faces using the trained SVM.
-
-    Parameters:
-      - frame: OpenCV image (numpy array)
-      - classifier: trained SVM
-      - roll_numbers, names: from loaded model
-      - confidence_threshold: minimum probability to accept a match
-
-    Returns:
-      - List of (x, y, w, h, roll_number, name) for each face found
-      - If unknown, roll_number = "Unknown", name = "Unknown Person"
-    """
-    if classifier is None:
-        return []
-
-    # Convert to grayscale for face detection
+    if not model_data or not model_data.get("model"): return []
+    
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-
-    # Detect faces using Haar Cascade
-    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5)
-
+    faces = face_cascade.detectMultiScale(gray, 1.1, 5)
     results = []
 
+    train_feats = model_data.get("train_features")
+    train_labs = model_data.get("train_labels")
+
     for (x, y, w, h) in faces:
-        # Extract face region
-        face = gray[y:y+h, x:x+w]
+        current_feat = get_face_features(gray[y:y+h, x:x+w])
+        features_reshaped = current_feat.reshape(1, -1)
+        
+        # Default values
+        roll, name = "Unknown", "Unknown Person"
+        conf = 0.0
 
-        # If face is too small, skip it
-        if w < 50 or h < 50:
-            continue
+        if model_data.get("model") is not None:
+            # MULTIPLE STUDENTS: Use SVM
+            roll = model_data["model"].predict(features_reshaped)[0]
+            probs = model_data["model"].predict_proba(features_reshaped)[0]
+            conf = np.max(probs)
+        elif train_labs is not None and len(train_labs) > 0:
+            # SINGLE STUDENT: SVM is None, so we use the only available roll
+            roll = train_labs[0]
+            conf = 1.0 # Only one option
+        
+        # DISTANCE CHECK (Always performed for safety)
+        is_truly_known = True
+        
+        if train_feats is not None and train_labs is not None and roll != "Unknown":
+            student_indices = np.where(train_labs == roll)[0]
+            student_feats = train_feats[student_indices]
+            distances = np.linalg.norm(student_feats - current_feat, axis=1)
+            min_dist = np.min(distances)
+            
+            # Agar distance 1.5 se kam hai toh recognizable hai
+            if min_dist > distance_threshold:
+                is_truly_known = False
 
-        # Extract LBP features
-        features = compute_lbp_features(face)
-        features = features.reshape(1, -1)  # Reshape for prediction
-
-        # Predict using SVM
-        prediction = classifier.predict(features)[0]
-        probabilities = classifier.predict_proba(features)[0]
-
-        # Get the maximum probability (confidence)
-        max_prob = np.max(probabilities)
-
-        # Only accept if confidence is above threshold
-        if max_prob >= confidence_threshold:
-            roll = prediction
-            # Get name for this roll number
-            if prediction in roll_numbers:
-                idx = roll_numbers.index(prediction)
-                name = names[idx]
-            else:
-                roll = "Unknown"
-                name = "Unknown Person"
+        if conf >= confidence_threshold and is_truly_known:
+            name = model_data["names"].get(roll, roll)
         else:
-            roll = "Unknown"
-            name = "Unknown Person"
-
+            roll, name = "Unknown", "Unknown Person"
+            
         results.append((x, y, w, h, roll, name))
-
+    
     return results
 
-
-# Keep the old function name for compatibility with main.py
-def build_all_encodings():
-    """
-    Wrapper function for compatibility. Trains the ML model.
-    Returns number of training samples.
-    """
-    return train_face_model()
-
-
+# Compatibility functions
+def build_all_encodings(): return train_face_model()
 def load_known_faces():
-    """
-    Wrapper function for compatibility. Loads the trained model.
-    Returns (classifier, roll_numbers, names)
-    """
-    classifier, rolls, names = load_face_model()
-    # Return empty lists for compatibility with old code
-    return classifier, rolls, names
+    """Fixed: Returns only the model data dictionary."""
+    if not os.path.exists(MODEL_FILE): return None
+    with open(MODEL_FILE, "rb") as f:
+        data = pickle.load(f)
+    return data

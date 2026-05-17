@@ -4,7 +4,7 @@
 # For face detection and image processing (Traditional ML - Haar Cascade)
 opencv-python==4.9.0.80
 
-# For Machine Learning algorithms (SVM, k-NN, etc.)
+# For Machine Learning algorithms (SVM,  etc.)
 scikit-learn==1.4.0
 
 # For numerical operations (needed for ML features)
